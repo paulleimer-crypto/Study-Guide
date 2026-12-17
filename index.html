@@ -1,0 +1,3065 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AdaptQuiz Studio — Adaptive Study Program</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <!-- PDF.js for reading uploaded PDFs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" crossorigin="anonymous"></script>
+  <!-- Mammoth.js for reading downloaded Google Docs (.docx) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js" crossorigin="anonymous"></script>
+  <!-- QRCode.js for generating scannable phone QR codes for published Canvas links -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" crossorigin="anonymous"></script>
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.22s ease-out forwards;
+    }
+    /* Hide scrollbar cleanly on mobile tab nav */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.sticky{position:sticky}.inset-0{inset:0px}.bottom-4{bottom:1rem}.right-4{right:1rem}.top-0{top:0px}.z-30{z-index:30}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.mb-1{margin-bottom:0.25rem}.mb-3{margin-bottom:0.75rem}.mt-0\.5{margin-top:0.125rem}.mt-1{margin-top:0.25rem}.mt-2{margin-top:0.5rem}.block{display:block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-12{height:3rem}.h-14{height:3.5rem}.h-2{height:0.5rem}.h-3\.5{height:0.875rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-6{height:1.5rem}.h-7{height:1.75rem}.h-9{height:2.25rem}.h-full{height:100%}.max-h-\[90vh\]{max-height:90vh}.max-h-\[92vh\]{max-height:92vh}.min-h-screen{min-height:100vh}.min-h-\[156px\]{min-height:156px}.w-12{width:3rem}.w-14{width:3.5rem}.w-20{width:5rem}.w-3\.5{width:0.875rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-6{width:1.5rem}.w-7{width:1.75rem}.w-9{width:2.25rem}.w-\[calc\(100\%-2rem\)\]{width:calc(100% - 2rem)}.w-full{width:100%}.min-w-0{min-width:0px}.min-w-\[156px\]{min-width:156px}.max-w-2xl{max-width:42rem}.max-w-3xl{max-width:48rem}.max-w-5xl{max-width:64rem}.max-w-\[200px\]{max-width:200px}.max-w-md{max-width:28rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}@keyframes spin{to{transform:rotate(360deg)}}.animate-spin{animation:spin 1s linear infinite}.cursor-pointer{cursor:pointer}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.space-y-0\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.125rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.125rem * var(--tw-space-y-reverse))}.space-y-1 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.25rem * var(--tw-space-y-reverse))}.space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.space-y-5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem * var(--tw-space-y-reverse))}.space-y-6 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.5rem * var(--tw-space-y-reverse))}.divide-y > :not([hidden]) ~ :not([hidden]){--tw-divide-y-reverse:0;border-top-width:calc(1px * calc(1 - var(--tw-divide-y-reverse)));border-bottom-width:calc(1px * var(--tw-divide-y-reverse))}.divide-slate-100 > :not([hidden]) ~ :not([hidden]){--tw-divide-opacity:1;border-color:rgb(241 245 249 / var(--tw-divide-opacity, 1))}.overflow-hidden{overflow:hidden}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.whitespace-nowrap{white-space:nowrap}.break-all{word-break:break-all}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-dashed{border-style:dashed}.border-indigo-200{--tw-border-opacity:1;border-color:rgb(199 210 254 / var(--tw-border-opacity, 1))}.border-rose-200{--tw-border-opacity:1;border-color:rgb(254 205 211 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225 / var(--tw-border-opacity, 1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252 / var(--tw-bg-opacity, 1))}.bg-black\/15{background-color:rgb(0 0 0 / 0.15)}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-emerald-700{--tw-bg-opacity:1;background-color:rgb(4 120 87 / var(--tw-bg-opacity, 1))}.bg-emerald-800\/80{background-color:rgb(6 95 70 / 0.8)}.bg-indigo-100{--tw-bg-opacity:1;background-color:rgb(224 231 255 / var(--tw-bg-opacity, 1))}.bg-indigo-50{--tw-bg-opacity:1;background-color:rgb(238 242 255 / var(--tw-bg-opacity, 1))}.bg-indigo-500{--tw-bg-opacity:1;background-color:rgb(99 102 241 / var(--tw-bg-opacity, 1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229 / var(--tw-bg-opacity, 1))}.bg-purple-100{--tw-bg-opacity:1;background-color:rgb(243 232 255 / var(--tw-bg-opacity, 1))}.bg-rose-50{--tw-bg-opacity:1;background-color:rgb(255 241 242 / var(--tw-bg-opacity, 1))}.bg-rose-600{--tw-bg-opacity:1;background-color:rgb(225 29 72 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-200{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.bg-slate-200\/75{background-color:rgb(226 232 240 / 0.75)}.bg-slate-50\/70{background-color:rgb(248 250 252 / 0.7)}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-slate-900\/50{background-color:rgb(15 23 42 / 0.5)}.bg-slate-900\/85{background-color:rgb(15 23 42 / 0.85)}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-white\/15{background-color:rgb(255 255 255 / 0.15)}.bg-white\/20{background-color:rgb(255 255 255 / 0.2)}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.from-indigo-600{--tw-gradient-from:#4f46e5 var(--tw-gradient-from-position);--tw-gradient-to:rgb(79 70 229 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.to-emerald-600{--tw-gradient-to:#059669 var(--tw-gradient-to-position)}.p-1{padding:0.25rem}.p-2{padding:0.5rem}.p-2\.5{padding:0.625rem}.p-3{padding:0.75rem}.p-3\.5{padding:0.875rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-8{padding:2rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.pb-0\.5{padding-bottom:0.125rem}.pt-1{padding-top:0.25rem}.pt-2{padding-top:0.5rem}.pt-4{padding-top:1rem}.text-center{text-align:center}.text-right{text-align:right}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-relaxed{line-height:1.625}.leading-snug{line-height:1.375}.leading-tight{line-height:1.25}.tracking-tight{letter-spacing:-0.025em}.tracking-wider{letter-spacing:0.05em}.tracking-widest{letter-spacing:0.1em}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42 / var(--tw-text-opacity, 1))}.text-amber-600{--tw-text-opacity:1;color:rgb(217 119 6 / var(--tw-text-opacity, 1))}.text-amber-700{--tw-text-opacity:1;color:rgb(180 83 9 / var(--tw-text-opacity, 1))}.text-emerald-100{--tw-text-opacity:1;color:rgb(209 250 229 / var(--tw-text-opacity, 1))}.text-emerald-50{--tw-text-opacity:1;color:rgb(236 253 245 / var(--tw-text-opacity, 1))}.text-emerald-600{--tw-text-opacity:1;color:rgb(5 150 105 / var(--tw-text-opacity, 1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-emerald-800{--tw-text-opacity:1;color:rgb(6 95 70 / var(--tw-text-opacity, 1))}.text-indigo-100{--tw-text-opacity:1;color:rgb(224 231 255 / var(--tw-text-opacity, 1))}.text-indigo-600{--tw-text-opacity:1;color:rgb(79 70 229 / var(--tw-text-opacity, 1))}.text-indigo-700{--tw-text-opacity:1;color:rgb(67 56 202 / var(--tw-text-opacity, 1))}.text-indigo-800{--tw-text-opacity:1;color:rgb(55 48 163 / var(--tw-text-opacity, 1))}.text-purple-700{--tw-text-opacity:1;color:rgb(126 34 206 / var(--tw-text-opacity, 1))}.text-rose-600{--tw-text-opacity:1;color:rgb(225 29 72 / var(--tw-text-opacity, 1))}.text-rose-700{--tw-text-opacity:1;color:rgb(190 18 60 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.placeholder-slate-400::placeholder{--tw-placeholder-opacity:1;color:rgb(148 163 184 / var(--tw-placeholder-opacity, 1))}.opacity-25{opacity:0.25}.opacity-75{opacity:0.75}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-300{transition-duration:300ms}.hover\:border-indigo-400:hover{--tw-border-opacity:1;border-color:rgb(129 140 248 / var(--tw-border-opacity, 1))}.hover\:bg-emerald-50:hover{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-700:hover{--tw-bg-opacity:1;background-color:rgb(4 120 87 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-100:hover{--tw-bg-opacity:1;background-color:rgb(224 231 255 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-400:hover{--tw-bg-opacity:1;background-color:rgb(129 140 248 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-50\/30:hover{background-color:rgb(238 242 255 / 0.3)}.hover\:bg-indigo-700:hover{--tw-bg-opacity:1;background-color:rgb(67 56 202 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-100:hover{--tw-bg-opacity:1;background-color:rgb(255 228 230 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-700:hover{--tw-bg-opacity:1;background-color:rgb(190 18 60 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-100:hover{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-900:hover{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.hover\:bg-white\/25:hover{background-color:rgb(255 255 255 / 0.25)}.hover\:bg-white\/30:hover{background-color:rgb(255 255 255 / 0.3)}.hover\:text-slate-700:hover{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-emerald-500:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(16 185 129 / var(--tw-ring-opacity, 1))}.focus\:ring-indigo-500:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(99 102 241 / var(--tw-ring-opacity, 1))}.focus\:ring-white\/80:focus{--tw-ring-color:rgb(255 255 255 / 0.8)}.disabled\:cursor-not-allowed:disabled{cursor:not-allowed}.disabled\:opacity-60:disabled{opacity:0.6}@media (min-width: 640px){.sm\:block{display:block}.sm\:w-24{width:6rem}.sm\:max-w-\[280px\]{max-width:280px}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-center{align-items:center}.sm\:justify-end{justify-content:flex-end}.sm\:justify-between{justify-content:space-between}.sm\:p-12{padding:3rem}.sm\:p-5{padding:1.25rem}.sm\:p-6{padding:1.5rem}.sm\:p-8{padding:2rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-8{padding-top:2rem;padding-bottom:2rem}.sm\:pb-0{padding-bottom:0px}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}@media (min-width: 768px){.md\:col-span-2{grid-column:span 2 / span 2}.md\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.md\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}}@media (min-width: 1024px){.lg\:flex-row{flex-direction:row}.lg\:items-end{align-items:flex-end}}</style></head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col antialiased">
+
+  <!-- Role Status Top Strip -->
+  <div id="role-banner" class="bg-emerald-700 text-white text-xs sm:text-sm transition-colors">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="role-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-800/80 text-emerald-100 shrink-0">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+          </svg>
+          Student Mode
+        </span>
+        <span id="role-banner-text" class="truncate text-emerald-50 font-medium">Read-only study view — content is locked by your teacher.</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="top-copy-embed-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-xs shadow-sm transition cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+          </svg>
+          Copy Code
+        </button>
+        <button id="top-canvas-kit-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs shadow-sm transition cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+          </svg>
+          Host &amp; Canvas
+        </button>
+        <button id="teacher-auth-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-xs transition cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path>
+          </svg>
+          Teacher Login
+        </button>
+        <button id="teacher-lock-btn" type="button" class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/85 hover:bg-slate-900 text-white font-semibold text-xs transition cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+          </svg>
+          Lock Student View
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Header & Navigation -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+            </svg>
+          </div>
+          <div>
+            <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 leading-tight">AdaptQuiz Studio</h1>
+            <p id="active-deck-pill" class="text-xs font-medium text-slate-500 truncate max-w-[200px] sm:max-w-[280px]">Study Deck 1</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav id="tab-nav" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+        <button id="tab-btn-study" data-tab="study" type="button" class="tab-btn px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer">
+          Adaptive Quiz
+        </button>
+        <button id="tab-btn-progress" data-tab="progress" type="button" class="tab-btn px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer">
+          Mastery
+        </button>
+        <button id="tab-btn-manage" data-tab="manage" type="button" class="tab-btn hidden px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer">
+          Upload &amp; Content
+        </button>
+        <button id="tab-btn-settings" data-tab="settings" type="button" class="tab-btn hidden px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer">
+          Settings
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+
+    <!-- ==================== TAB 1: ADAPTIVE QUIZ ==================== -->
+    <section id="tab-study" class="space-y-6">
+      <!-- Live Session Stats Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Answered</p>
+          <p id="stat-answered" class="text-2xl font-extrabold text-slate-900 mt-0.5">0</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Accuracy</p>
+          <p id="stat-accuracy" class="text-2xl font-extrabold text-indigo-600 mt-0.5">—</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Streak</p>
+          <p id="stat-streak" class="text-2xl font-extrabold text-amber-600 mt-0.5">0</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Mastered</p>
+          <p id="stat-mastered" class="text-2xl font-extrabold text-emerald-600 mt-0.5">0 / 0</p>
+        </div>
+      </div>
+
+      <!-- Adaptive Focus Controls -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="inline-flex items-center rounded-xl bg-slate-200/75 p-1">
+          <button id="focus-all-btn" type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer">
+            All Concepts (Adaptive)
+          </button>
+          <button id="focus-weak-btn" type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer">
+            Weakest Areas Only
+          </button>
+        </div>
+        <p class="text-xs text-slate-500 hidden sm:block">
+          Shortcuts: Press <kbd class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">1</kbd>–<kbd class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">4</kbd> to answer, <kbd class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">Enter</kbd> for next
+        </p>
+      </div>
+
+      <!-- Empty State (No Content Yet) -->
+      <div id="quiz-empty-state" class="hidden bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center shadow-sm space-y-4">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+          </svg>
+        </div>
+        <div class="max-w-md mx-auto space-y-1.5">
+          <h3 id="empty-state-title" class="text-lg font-bold text-slate-900">No study material uploaded yet</h3>
+          <p id="empty-state-desc" class="text-sm text-slate-500">
+            Teachers can log in (default PIN: <strong>1234</strong>) to upload a PDF or Google Doc and generate endless adaptive multiple-choice questions.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button id="empty-teacher-login-btn" type="button" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+            Teacher Login (PIN: 1234)
+          </button>
+          <button id="empty-goto-teacher-btn" type="button" class="hidden px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+            Upload PDF or Google Doc
+          </button>
+          <button id="empty-copy-embed-btn" type="button" class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+            </svg>
+            Copy Code for Google Sites
+          </button>
+          <button id="empty-canvas-kit-btn" type="button" class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path>
+            </svg>
+            Host &amp; Canvas Kit
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Adaptive Quiz Card -->
+      <div id="quiz-card" class="hidden bg-white rounded-2xl border border-slate-200 p-5 sm:p-8 shadow-sm space-y-6 animate-fade-in">
+        <!-- Card Top Meta Row -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="question-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-700">Building Mastery</span>
+            <span id="question-rephrased-badge" class="hidden inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-700">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"></path>
+              </svg>
+              New Phrasing
+            </span>
+            <span id="question-type-label" class="text-xs font-semibold text-slate-500"></span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Concept Mastery</span>
+            <div class="w-20 sm:w-24 h-2 rounded-full bg-slate-200 overflow-hidden">
+              <div id="question-mastery-bar" class="h-full bg-indigo-600 rounded-full transition-all duration-300" style="width: 20%"></div>
+            </div>
+            <span id="question-mastery-pct" class="text-xs font-extrabold text-slate-700 w-9 text-right">20%</span>
+          </div>
+        </div>
+
+        <!-- Loading State (while generating a newly reworded question) -->
+        <div id="question-loading-state" class="hidden py-10 flex flex-col items-center justify-center gap-3 text-center">
+          <svg class="w-7 h-7 animate-spin text-indigo-600" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+          </svg>
+          <p class="text-sm font-semibold text-slate-600">Adapting a fresh question for this concept…</p>
+        </div>
+
+        <!-- Active Question Body -->
+        <div id="question-active-body" class="space-y-5">
+          <div class="space-y-1.5">
+            <p id="question-prompt-label" class="text-xs font-bold uppercase tracking-wider text-indigo-600">Choose the best answer:</p>
+            <h2 id="question-text" class="text-lg sm:text-xl font-bold text-slate-900 leading-snug"></h2>
+          </div>
+
+          <div id="options-container" class="space-y-3"></div>
+        </div>
+
+        <!-- Instant Feedback & Reasoning -->
+        <div id="feedback-box" class="hidden rounded-2xl p-5 border space-y-2.5">
+          <div class="flex items-start gap-3">
+            <div id="feedback-icon" class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5"></div>
+            <div class="space-y-1 min-w-0 flex-1">
+              <p id="feedback-heading" class="text-base font-bold"></p>
+              <p id="feedback-correction" class="hidden text-sm font-bold text-slate-800"></p>
+              <p id="feedback-reasoning" class="text-sm text-slate-700 leading-relaxed"></p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Next Question Action -->
+        <div class="flex justify-end pt-1">
+          <button id="next-question-btn" type="button" class="hidden inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm transition cursor-pointer">
+            Next Adaptive Question
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: MASTERY DASHBOARD ==================== -->
+    <section id="tab-progress" class="hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-extrabold text-slate-900">Mastery Progress</h2>
+          <p class="text-sm text-slate-500">Lower-mastery and recently missed concepts automatically appear more often.</p>
+        </div>
+        <button id="reset-progress-btn" type="button" class="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition cursor-pointer">
+          Reset My Progress
+        </button>
+      </div>
+
+      <!-- Compact Mobile Mastery Snapshot Card (for Canvas Screenshot Accountability) -->
+      <div id="mastery-snapshot-card" class="rounded-2xl bg-gradient-to-r from-indigo-600 to-emerald-600 text-white p-4 sm:p-5 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-0.5 min-w-0">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-indigo-100">Canvas Check-In Snapshot</p>
+            <p id="snapshot-deck-title" class="text-base sm:text-lg font-extrabold truncate">Study Deck 1</p>
+          </div>
+          <span id="snapshot-summary-pill" class="px-3 py-1 rounded-full bg-white/20 backdrop-blur-sm text-xs font-bold whitespace-nowrap">
+            0 answered • — accuracy
+          </span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div>
+            <label for="snapshot-student-name" class="block text-[11px] font-bold text-indigo-100 mb-1">Student Name (for screenshot turn-in)</label>
+            <input id="snapshot-student-name" type="text" maxlength="80" placeholder="Enter your full name…" class="w-full px-3.5 py-2 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-white/80">
+          </div>
+          <div class="flex items-center justify-between sm:justify-end gap-2 bg-black/15 rounded-xl px-3.5 py-2">
+            <div class="min-w-0">
+              <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-100">Timestamp</p>
+              <p id="snapshot-timestamp" class="text-xs font-bold text-white truncate">—</p>
+            </div>
+            <button id="snapshot-refresh-time-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-bold text-white shrink-0 transition cursor-pointer">
+              Refresh
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Total Concepts</p>
+          <p id="progress-total" class="text-2xl font-extrabold text-slate-900 mt-0.5">0</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Mastered (80%+)</p>
+          <p id="progress-mastered" class="text-2xl font-extrabold text-emerald-600 mt-0.5">0</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Learning (50–79%)</p>
+          <p id="progress-learning" class="text-2xl font-extrabold text-indigo-600 mt-0.5">0</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <p class="text-xs font-semibold text-slate-500">Needs Work (&lt;50%)</p>
+          <p id="progress-needs-work" class="text-2xl font-extrabold text-rose-600 mt-0.5">0</p>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div id="mastery-empty" class="p-8 text-center text-sm text-slate-500">
+          No concepts tracked yet. Once questions are uploaded, your progress breakdown will appear here.
+        </div>
+        <div id="mastery-list" class="divide-y divide-slate-100"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: TEACHER UPLOAD & CONTENT ==================== -->
+    <section id="tab-manage" class="hidden space-y-6">
+      <!-- Deck Selector Bar -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+          <div>
+            <label for="deck-select" class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Active Deck</label>
+            <select id="deck-select" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+          </div>
+          <div>
+            <label for="deck-title-input" class="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Deck Title</label>
+            <input id="deck-title-input" type="text" placeholder="e.g., Unit 3 Biology Review" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="deckbar-copy-embed-btn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+            </svg>
+            Copy Code for Google Sites
+          </button>
+          <button id="deckbar-canvas-kit-btn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+            </svg>
+            Host &amp; Canvas Kit
+          </button>
+          <button id="new-deck-btn" type="button" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer">
+            + New Deck
+          </button>
+          <button id="delete-deck-btn" type="button" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition cursor-pointer">
+            Delete Deck
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 1: Upload PDF or Google Doc -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+        <div>
+          <h2 class="text-lg font-extrabold text-slate-900">1. Upload PDF or Google Doc</h2>
+          <p class="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Upload a <strong>.pdf</strong>, a downloaded Google Doc (<strong>.docx</strong> or <strong>.txt</strong> via <em>File → Download</em>), import a public Google Doc link, or paste study text directly.
+          </p>
+        </div>
+
+        <!-- Drag & Drop Zone -->
+        <div id="drop-zone" class="border-2 border-dashed border-slate-300 hover:border-indigo-400 hover:bg-indigo-50/30 rounded-2xl p-6 sm:p-8 text-center transition cursor-pointer">
+          <input id="file-upload-input" type="file" accept=".pdf,.docx,.txt,.md,.csv" class="hidden">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-3">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
+            </svg>
+          </div>
+          <p class="text-sm font-bold text-slate-800">Click to choose a file or drag &amp; drop here</p>
+          <p class="text-xs text-slate-500 mt-1">Supports PDF (.pdf), Google Doc Word export (.docx), and Plain Text (.txt)</p>
+        </div>
+
+        <!-- Upload Status Banner -->
+        <div id="upload-status-banner" class="hidden rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs sm:text-sm font-semibold text-indigo-800">
+          <span id="upload-status-text"></span>
+        </div>
+
+        <!-- Public Google Doc Link Import -->
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input id="gdoc-url-input" type="url" placeholder="Or paste a public Google Doc link (https://docs.google.com/document/d/...)" class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <button id="import-gdoc-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap transition cursor-pointer">
+            Import Google Doc
+          </button>
+        </div>
+
+        <!-- Extracted / Pasted Source Text -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <label for="source-textarea" class="text-xs font-bold uppercase tracking-wider text-slate-500">Study Material Content</label>
+            <span id="source-char-count" class="text-xs font-medium text-slate-400">0 characters</span>
+          </div>
+          <textarea id="source-textarea" rows="6" placeholder="Uploaded PDF / Google Doc text will appear here — or paste your study guide, lecture notes, or textbook excerpt directly…" class="w-full p-3.5 rounded-xl border border-slate-300 text-sm text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+        </div>
+
+        <!-- Generate Multiple-Choice Controls -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div class="flex items-center gap-2.5">
+            <label for="question-count-select" class="text-xs font-bold text-slate-600">Questions to generate:</label>
+            <select id="question-count-select" class="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              <option value="6">6 questions</option>
+              <option value="10" selected="">10 questions</option>
+              <option value="15">15 questions</option>
+              <option value="20">20 questions</option>
+            </select>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="clear-source-btn" type="button" class="px-3.5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition cursor-pointer">
+              Clear Text
+            </button>
+            <button id="generate-mc-btn" type="button" class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed">
+              <svg id="generate-mc-spinner" class="hidden w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+              </svg>
+              <span id="generate-mc-label">Generate Multiple Choice</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2: Question Bank Editor -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-base font-extrabold text-slate-900">2. Question Bank (<span id="concept-count">0</span>)</h3>
+            <p class="text-xs text-slate-500">Review or edit any question below. When students miss or revisit a concept, it is automatically reworded using the same study material.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="manage-copy-embed-btn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+              </svg>
+              Copy Code for Google Sites
+            </button>
+            <button id="add-manual-btn" type="button" class="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition cursor-pointer">
+              + Add Question
+            </button>
+            <button id="clear-concepts-btn" type="button" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition cursor-pointer">
+              Clear All
+            </button>
+          </div>
+        </div>
+
+        <div id="concepts-empty" class="p-8 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-sm text-slate-500">
+          No questions yet. Upload a PDF or Google Doc above and click <strong>Generate Multiple Choice</strong>.
+        </div>
+        <div id="concepts-list" class="space-y-4"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: TEACHER SETTINGS & SHARING ==================== -->
+    <section id="tab-settings" class="hidden space-y-6">
+      <div>
+        <h2 class="text-xl font-extrabold text-slate-900">Teacher Settings &amp; Student Sharing</h2>
+        <p class="text-sm text-slate-500">Manage teacher lock PIN, student permissions, and shareable locked study decks.</p>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- PIN Protection -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+          <h3 class="text-base font-bold text-slate-900">Teacher PIN Lock</h3>
+          <p class="text-xs text-slate-500">Default PIN is <strong>1234</strong>. Change it to prevent students from unlocking the Teacher End.</p>
+          <div class="space-y-3">
+            <div>
+              <label for="pin-current-input" class="block text-xs font-bold text-slate-600 mb-1">Current PIN</label>
+              <input id="pin-current-input" type="password" inputmode="numeric" maxlength="8" placeholder="Current PIN" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <div>
+              <label for="pin-new-input" class="block text-xs font-bold text-slate-600 mb-1">New PIN (4–8 digits)</label>
+              <input id="pin-new-input" type="password" inputmode="numeric" maxlength="8" placeholder="New PIN" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <button id="save-pin-btn" type="button" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer">
+              Update Teacher PIN
+            </button>
+          </div>
+        </div>
+
+        <!-- Student Permissions & Sharing -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+          <h3 class="text-base font-bold text-slate-900">Student Controls &amp; Google Sites Embed</h3>
+
+          <div class="space-y-3">
+            <label class="flex items-start gap-3 cursor-pointer">
+              <input id="toggle-student-reset" type="checkbox" class="mt-1 w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+              <div>
+                <span class="text-sm font-semibold text-slate-800 block">Allow students to reset their own mastery progress</span>
+                <span class="text-xs text-slate-500">If unchecked, the "Reset My Progress" button is hidden in Student Mode.</span>
+              </div>
+            </label>
+
+            <label class="flex items-start gap-3 cursor-pointer">
+              <input id="toggle-hide-teacher-in-embed" type="checkbox" class="mt-1 w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500">
+              <div>
+                <span class="text-sm font-semibold text-slate-800 block">Hide Teacher Login button in copied Google Sites code</span>
+                <span class="text-xs text-slate-500">Recommended for student pages so students never see a login option.</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="border-t border-slate-200 pt-4 space-y-2.5">
+            <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Embed or Host for Canvas &amp; Phones</p>
+            <p class="text-xs text-slate-500">
+              Use <strong>Copy Code</strong> for Google Sites, or open the <strong>Host &amp; Canvas Kit</strong> to download <code>index.html</code> (for Netlify Drop / GitHub Pages), build a Canvas <code>&lt;iframe&gt;</code>, and generate a phone QR code.
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button id="copy-embed-code-btn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                </svg>
+                Copy Code for Google Sites
+              </button>
+              <button id="settings-canvas-kit-btn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path>
+                </svg>
+                Host &amp; Canvas Kit
+              </button>
+              <button id="settings-download-index-btn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+                </svg>
+                Download index.html
+              </button>
+              <button id="copy-share-link-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer">
+                Copy Student Link
+              </button>
+              <input id="import-json-input" type="file" accept=".json" class="hidden">
+              <button id="import-json-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer">
+                Import Deck (.json)
+              </button>
+            </div>
+          </div>
+
+          <div class="border-t border-slate-200 pt-4">
+            <button id="settings-lock-student-btn" type="button" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold transition cursor-pointer">
+              Lock &amp; Switch to Student View
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PIN Login Modal -->
+  <div id="pin-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-slate-200 space-y-4 animate-fade-in">
+      <div>
+        <h3 class="text-lg font-extrabold text-slate-900">Teacher End Login</h3>
+        <p class="text-xs text-slate-500 mt-1">Enter your teacher PIN to upload documents, edit questions, or adjust settings. Default PIN: <strong>1234</strong></p>
+      </div>
+      <div>
+        <input id="pin-modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="Enter PIN (default: 1234)" class="w-full px-4 py-3 rounded-xl border border-slate-300 text-center text-lg font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        <p id="pin-modal-error" class="hidden text-xs font-semibold text-rose-600 mt-2 text-center">Incorrect PIN. Please try again.</p>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button id="pin-modal-cancel" type="button" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer">
+          Cancel
+        </button>
+        <button id="pin-modal-submit" type="button" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer">
+          Unlock Teacher End
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal (Never uses browser confirm/alert) -->
+  <div id="confirm-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-slate-200 space-y-4 animate-fade-in">
+      <div>
+        <h3 id="confirm-modal-title" class="text-lg font-extrabold text-slate-900">Confirm Action</h3>
+        <p id="confirm-modal-message" class="text-sm text-slate-600 mt-1"></p>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button id="confirm-modal-cancel" type="button" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer">
+          Cancel
+        </button>
+        <button id="confirm-modal-ok" type="button" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer">
+          Confirm
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Sites Embed Code Modal (Clipboard copy + manual fallback) -->
+  <div id="embed-code-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-xl border border-slate-200 space-y-4 animate-fade-in">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h3 class="text-lg font-extrabold text-slate-900">Google Sites Embed Code</h3>
+          <p class="text-xs text-slate-500 mt-1">
+            Open Google Sites → <strong>Insert → Embed → Embed code</strong>, paste this HTML, and click <strong>Next → Insert</strong>.
+          </p>
+        </div>
+        <button id="embed-modal-close-x" type="button" aria-label="Close modal" class="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+        <input id="embed-modal-hide-teacher-toggle" type="checkbox" class="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500">
+        <span class="text-xs text-slate-700 leading-snug">
+          <strong class="block text-slate-900">Lock as student-only embed (hide Teacher Login &amp; Copy Code buttons)</strong>
+          Leave unchecked if you plan to upload questions inside Google Sites; check it when publishing a finished quiz for students.
+        </span>
+      </label>
+
+      <div id="embed-copy-status" class="rounded-xl px-3.5 py-2.5 text-xs font-semibold border"></div>
+
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between">
+          <label for="embed-code-textarea" class="text-xs font-bold uppercase tracking-wider text-slate-500">Standalone HTML Code</label>
+          <span id="embed-code-size" class="text-xs font-medium text-slate-400"></span>
+        </div>
+        <textarea id="embed-code-textarea" readonly="" rows="10" class="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 font-mono text-[11px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <button id="embed-modal-close-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer">
+          Close
+        </button>
+        <button id="embed-modal-canvas-btn" type="button" class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer">
+          Host &amp; Canvas Kit →
+        </button>
+        <button id="embed-modal-download-btn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition cursor-pointer">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+          </svg>
+          Download index.html
+        </button>
+        <button id="embed-modal-select-btn" type="button" class="px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition cursor-pointer">
+          Select All
+        </button>
+        <button id="embed-modal-copy-btn" type="button" class="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+          </svg>
+          <span id="embed-modal-copy-label">Copy Code</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Option 2: Free Static Host + Canvas & Phone QR Kit Modal -->
+  <div id="canvas-kit-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto p-5 sm:p-6 shadow-xl border border-slate-200 space-y-5 animate-fade-in">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-lg font-extrabold text-slate-900">Option 2: Free Static Host + Canvas Kit</h3>
+            <span id="canvas-modal-deck-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700">0 questions</span>
+          </div>
+          <p class="text-xs text-slate-500 mt-1">
+            Best experience for <strong>desktop Canvas Pages AND phones</strong> (full-screen scrolling, no Google Sites double-scroll box).
+          </p>
+        </div>
+        <button id="canvas-modal-close-x" type="button" aria-label="Close modal" class="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Step 1: Download index.html & Upload -->
+      <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+        <div class="flex items-center gap-2">
+          <span class="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">1</span>
+          <h4 class="text-sm font-extrabold text-slate-900">Save <code class="px-1 py-0.5 rounded bg-slate-200 text-slate-800">index.html</code> &amp; Drag to a Free HTTPS Host</h4>
+        </div>
+
+        <label class="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-slate-200 cursor-pointer">
+          <input id="canvas-modal-hide-teacher-toggle" type="checkbox" class="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500">
+          <span class="text-xs text-slate-700 leading-snug">
+            <strong class="block text-slate-900">Lock as student-only site (recommended)</strong>
+            Hides Teacher Login, Copy Code, and Host &amp; Canvas buttons on the published site so students only see the quiz and mastery tab.
+          </span>
+        </label>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="canvas-modal-download-index-btn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+            </svg>
+            Download index.html
+          </button>
+          <button id="canvas-modal-open-copy-btn" type="button" class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition cursor-pointer">
+            Copy Raw Code Instead
+          </button>
+          <a href="https://app.netlify.com/drop" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition">
+            Open Netlify Drop ↗
+          </a>
+          <a href="https://github.com/new" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">
+            New GitHub Repo ↗
+          </a>
+        </div>
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          Put the downloaded <strong>index.html</strong> inside an empty folder, drag that folder onto <strong>Netlify Drop</strong> (claim it with a free account to keep the link permanent), or upload it to a public <strong>GitHub</strong> repo and enable <strong>Settings → Pages</strong>.
+        </p>
+      </div>
+
+      <!-- Step 2: Paste Published HTTPS Link -->
+      <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+        <div class="flex items-center gap-2">
+          <span class="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-extrabold flex items-center justify-center shrink-0">2</span>
+          <h4 class="text-sm font-extrabold text-slate-900">Paste Your Published HTTPS Link</h4>
+        </div>
+        <input id="canvas-url-input" type="url" placeholder="https://my-unit3-quiz.netlify.app  (or https://username.github.io/quiz/)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        <p id="canvas-url-status" class="text-xs font-medium text-slate-500">
+          Paste your live <strong>https://</strong> link above to generate your Canvas Module URL, Canvas <code>&lt;iframe&gt;</code> embed snippet, phone QR code, and student directions.
+        </p>
+
+        <!-- Dynamic Outputs (appear when a valid URL is entered) -->
+        <div id="canvas-outputs-panel" class="hidden space-y-4 pt-1">
+          <!-- Output A: Canvas External URL (Best for Phones) -->
+          <div class="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-extrabold text-emerald-700">A. Canvas Module External URL (Best for Phones &amp; App)</span>
+              <button id="canvas-copy-direct-url-btn" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer">
+                Copy URL
+              </button>
+            </div>
+            <p id="canvas-direct-url-display" class="text-xs font-mono text-slate-700 bg-slate-50 rounded-lg px-3 py-2 break-all border border-slate-200"></p>
+            <p class="text-[11px] text-slate-500">
+              In Canvas: <strong>Modules → + → External URL</strong>, paste this link, and check <strong>Load in a new tab</strong>.
+            </p>
+          </div>
+
+          <!-- Output B: Canvas Page Iframe + Output C: QR Code -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div class="md:col-span-2 rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5 flex flex-col">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-indigo-700">B. Canvas Page &lt;iframe&gt; (Desktop)</span>
+                <div class="flex items-center gap-2">
+                  <select id="canvas-iframe-height-select" class="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 focus:outline-none">
+                    <option value="650">Height: 650px</option>
+                    <option value="780" selected="">Height: 780px</option>
+                    <option value="920">Height: 920px</option>
+                  </select>
+                  <button id="canvas-copy-iframe-btn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition cursor-pointer">
+                    Copy &lt;iframe&gt;
+                  </button>
+                </div>
+              </div>
+              <textarea id="canvas-iframe-textarea" readonly="" rows="4" class="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 font-mono text-[11px] text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+              <p class="text-[11px] text-slate-500">
+                In Canvas Page/Assignment editor, click <strong>&lt;/&gt;</strong> (HTML Editor), paste this snippet, then save &amp; publish.
+              </p>
+            </div>
+
+            <div class="rounded-xl bg-white border border-slate-200 p-3.5 flex flex-col items-center justify-between gap-2.5 text-center">
+              <span class="text-xs font-extrabold text-slate-800">C. Phone QR Code</span>
+              <div id="canvas-qr-container" class="p-2 rounded-xl bg-white border border-slate-200 flex items-center justify-center min-h-[156px] min-w-[156px]"></div>
+              <p id="canvas-qr-fallback" class="hidden text-[11px] text-amber-700 font-medium">
+                QR preview unavailable offline. Tip: Open your link in Chrome/Edge, right-click → <strong>Create QR code</strong>.
+              </p>
+              <button id="canvas-download-qr-btn" type="button" class="w-full px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition cursor-pointer">
+                Download QR (PNG)
+              </button>
+            </div>
+          </div>
+
+          <!-- Output D: Copy-Paste Student Instructions -->
+          <div class="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-extrabold text-slate-800">D. Ready-to-Paste Canvas Student Instructions</span>
+              <button id="canvas-copy-instructions-btn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold transition cursor-pointer">
+                Copy Instructions
+              </button>
+            </div>
+            <textarea id="canvas-instructions-textarea" readonly="" rows="5" class="w-full p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex justify-end">
+        <button id="canvas-modal-close-btn" type="button" class="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition cursor-pointer">
+          Done
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ---------- Configuration ----------
+      const STORAGE_KEY = 'adaptquiz_studio_v4';
+      const GEMINI_MODEL = 'gemini-3-flash-preview';
+      const GEMINI_API_KEY = ''; // Automatically injected at runtime
+
+      // Configure PDF.js worker if available
+      if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+
+      // Safe localStorage wrapper (prevents SecurityError in sandboxed iframes)
+      const memoryStorage = {};
+      function safeStorageGet(key) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (_) {
+          return memoryStorage[key] || null;
+        }
+      }
+      function safeStorageSet(key, value) {
+        try {
+          window.localStorage.setItem(key, value);
+        } catch (_) {
+          memoryStorage[key] = value;
+        }
+      }
+
+      // ---------- Utility Functions ----------
+      function uid() {
+        return 'id_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+      }
+
+      function escapeHtml(str) {
+        return String(str == null ? '' : str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function shuffle(arr) {
+        const copy = [...arr];
+        for (let i = copy.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [copy[i], copy[j]] = [copy[j], copy[i]];
+        }
+        return copy;
+      }
+
+      function showToast(message, type = 'info') {
+        const container = document.getElementById('toast-container');
+        if (!container) return;
+        const colors = {
+          info: 'bg-slate-900 text-white border-slate-800',
+          success: 'bg-emerald-700 text-white border-emerald-600',
+          warning: 'bg-amber-600 text-white border-amber-500',
+          error: 'bg-rose-700 text-white border-rose-600'
+        };
+        const toast = document.createElement('div');
+        toast.className = `pointer-events-auto rounded-xl px-4 py-3 text-xs sm:text-sm font-semibold shadow-lg border animate-fade-in ${colors[type] || colors.info}`;
+        toast.textContent = message;
+        container.appendChild(toast);
+        setTimeout(() => {
+          toast.style.opacity = '0';
+          toast.style.transition = 'opacity 0.25s ease';
+          setTimeout(() => toast.remove(), 260);
+        }, 3600);
+      }
+
+      // Exponential backoff fetch helper (silent retries: 1s, 2s, 4s)
+      async function fetchWithBackoff(url, options, maxRetries = 3) {
+        let lastErr = null;
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            const res = await fetch(url, options);
+            if (res.ok) return res;
+            if (res.status === 429 || res.status >= 500) {
+              lastErr = new Error(`HTTP ${res.status}`);
+            } else {
+              throw new Error(`HTTP ${res.status}`);
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+          if (attempt < maxRetries) {
+            const delay = Math.pow(2, attempt) * 1000;
+            await new Promise(resolve => setTimeout(resolve, delay));
+          }
+        }
+        throw lastErr || new Error('Network request failed');
+      }
+
+      // ---------- Data Factories ----------
+      function createConceptObject(item = {}) {
+        const term = String(item.term || 'Key Concept').trim();
+        const answer = String(item.answer || '').trim();
+        const question = String(item.question || (term ? `Which option best describes "${term}"?` : '')).trim();
+        const distractors = Array.isArray(item.distractors)
+          ? item.distractors
+              .map(d => String(d || '').trim())
+              .filter(d => d && d.toLowerCase() !== answer.toLowerCase())
+              .slice(0, 3)
+          : [];
+
+        return {
+          id: item.id || uid(),
+          term,
+          question,
+          answer,
+          distractors,
+          reasoning: String(item.reasoning || (answer ? `Remember: ${term} — ${answer}.` : '')).trim(),
+          askedVariants: Array.isArray(item.askedVariants)
+            ? item.askedVariants.map(q => String(q || '').trim()).filter(Boolean).slice(-6)
+            : [],
+          mastery: typeof item.mastery === 'number' ? Math.max(0, Math.min(100, Math.round(item.mastery))) : 20,
+          attempts: typeof item.attempts === 'number' ? item.attempts : 0,
+          correct: typeof item.correct === 'number' ? item.correct : 0,
+          missedRecently: Boolean(item.missedRecently)
+        };
+      }
+
+      function createDeckObject(title = 'My Study Deck', sourceText = '', concepts = []) {
+        return {
+          id: uid(),
+          title: String(title || 'Untitled Deck').trim(),
+          sourceText: String(sourceText || ''),
+          concepts: Array.isArray(concepts) ? concepts.map(createConceptObject) : []
+        };
+      }
+
+      // ---------- Application State ----------
+      function getDefaultState() {
+        const starterDeck = createDeckObject('Study Deck 1', '', []);
+        return {
+          teacherPin: '1234',
+          allowStudentReset: true,
+          hideTeacherInEmbed: false,
+          embedHideTeacherLogin: false,
+          embedId: null,
+          publishedUrl: '',
+          iframeHeight: '780',
+          studentName: '',
+          activeTab: 'study',
+          focusMode: 'all', // 'all' | 'weak'
+          activeDeckId: starterDeck.id,
+          decks: [starterDeck],
+          concepts: starterDeck.concepts,
+          session: { answered: 0, correct: 0, streak: 0 }
+        };
+      }
+
+      let state = getDefaultState();
+
+      // Transient runtime state (Always opens in Student Mode for safety)
+      let currentRole = 'student'; // 'student' | 'teacher'
+      let currentQuestion = null;
+      let lastConceptId = null;
+      let questionAnswered = false;
+      let isQuestionLoading = false;
+      let questionLoadToken = 0;
+      let confirmCallback = null;
+      let pristineHtml = '';
+      const prefetchedVariants = new Map(); // conceptId -> Promise<variant | null>
+
+      function clearVariantCache(conceptId = null) {
+        if (conceptId) {
+          prefetchedVariants.delete(conceptId);
+        } else {
+          prefetchedVariants.clear();
+        }
+      }
+
+      function getActiveDeck() {
+        let deck = state.decks.find(d => d.id === state.activeDeckId);
+        if (!deck) {
+          if (state.decks.length === 0) {
+            deck = createDeckObject('Study Deck 1', '', []);
+            state.decks.push(deck);
+          } else {
+            deck = state.decks[0];
+          }
+          state.activeDeckId = deck.id;
+        }
+        return deck;
+      }
+
+      function syncActiveDeckConcepts() {
+        const deck = getActiveDeck();
+        if (deck) {
+          deck.concepts = state.concepts;
+        }
+      }
+
+      function saveState() {
+        syncActiveDeckConcepts();
+        try {
+          safeStorageSet(STORAGE_KEY, JSON.stringify(state));
+        } catch (_) {
+          // Ignore quota issues gracefully
+        }
+      }
+
+      function loadState() {
+        try {
+          const raw = safeStorageGet(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.decks) && parsed.decks.length > 0) {
+              state.teacherPin = String(parsed.teacherPin || '1234');
+              state.allowStudentReset = parsed.allowStudentReset !== false;
+              state.hideTeacherInEmbed = Boolean(parsed.hideTeacherInEmbed);
+              state.embedId = parsed.embedId || null;
+              state.publishedUrl = typeof parsed.publishedUrl === 'string' ? parsed.publishedUrl : '';
+              state.iframeHeight = ['650', '780', '920'].includes(String(parsed.iframeHeight)) ? String(parsed.iframeHeight) : '780';
+              state.studentName = typeof parsed.studentName === 'string' ? parsed.studentName : '';
+              state.focusMode = parsed.focusMode === 'weak' ? 'weak' : 'all';
+              state.decks = parsed.decks.map(d => ({
+                id: d.id || uid(),
+                title: String(d.title || 'Untitled Deck'),
+                sourceText: String(d.sourceText || ''),
+                concepts: Array.isArray(d.concepts) ? d.concepts.map(createConceptObject) : []
+              }));
+              state.activeDeckId = parsed.activeDeckId || state.decks[0].id;
+              const active = getActiveDeck();
+              state.concepts = active.concepts;
+              state.session = parsed.session && typeof parsed.session.answered === 'number'
+                ? parsed.session
+                : { answered: 0, correct: 0, streak: 0 };
+            }
+          }
+        } catch (_) {
+          state = getDefaultState();
+        }
+
+        // Check for a deck baked into a Google Sites embed
+        try {
+          const embedEl = document.getElementById('embedded-deck-json');
+          if (embedEl && embedEl.textContent) {
+            const embedded = JSON.parse(embedEl.textContent);
+            if (embedded && typeof embedded === 'object') {
+              state.embedHideTeacherLogin = Boolean(embedded.hideTeacherLogin);
+              if (embedded.embedId && state.embedId !== embedded.embedId) {
+                const embeddedDeck = createDeckObject(
+                  embedded.title || 'Study Deck',
+                  embedded.sourceText || '',
+                  Array.isArray(embedded.concepts) ? embedded.concepts : []
+                );
+                state.decks = [embeddedDeck];
+                state.activeDeckId = embeddedDeck.id;
+                state.concepts = embeddedDeck.concepts;
+                state.session = { answered: 0, correct: 0, streak: 0 };
+                state.teacherPin = String(embedded.teacherPin || '1234');
+                state.allowStudentReset = embedded.allowStudentReset !== false;
+                state.embedId = embedded.embedId;
+                saveState();
+              }
+            }
+          }
+        } catch (_) {
+          // Ignore malformed embedded payload
+        }
+
+        // Check for a shared read-only student deck in the URL hash (#deck=...)
+        try {
+          if (window.location.hash && window.location.hash.startsWith('#deck=')) {
+            const encoded = window.location.hash.slice(6);
+            const jsonStr = decodeURIComponent(escape(atob(encoded)));
+            const shared = JSON.parse(jsonStr);
+            if (shared && Array.isArray(shared.concepts) && shared.concepts.length > 0) {
+              const importedDeck = createDeckObject(
+                shared.title || 'Shared Study Deck',
+                shared.sourceText || '',
+                shared.concepts
+              );
+              state.decks.unshift(importedDeck);
+              state.activeDeckId = importedDeck.id;
+              state.concepts = importedDeck.concepts;
+              state.session = { answered: 0, correct: 0, streak: 0 };
+              saveState();
+              showToast(`Loaded shared deck: "${importedDeck.title}"`, 'success');
+            }
+          }
+        } catch (_) {
+          // Ignore malformed hash links
+        }
+      }
+
+      // ---------- File & Google Doc Extraction ----------
+      async function extractTextFromPDF(file) {
+        if (!window.pdfjsLib) {
+          throw new Error('PDF reader library did not load. Please check your internet connection.');
+        }
+        const arrayBuffer = await file.arrayBuffer();
+        let pdf;
+        try {
+          pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        } catch (_) {
+          // Fallback without web worker (handles sandboxed iframe restrictions)
+          pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer, disableWorker: true }).promise;
+        }
+        const pages = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          const text = content.items.map(item => item.str).join(' ');
+          pages.push(text);
+        }
+        return pages.join('\n\n').trim();
+      }
+
+      async function extractTextFromDocx(file) {
+        if (!window.mammoth) {
+          throw new Error('Word/Google Doc reader library did not load.');
+        }
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await window.mammoth.extractRawText({ arrayBuffer });
+        return (result.value || '').trim();
+      }
+
+      async function handleFileUpload(file) {
+        if (!file) return;
+        const name = file.name || 'Uploaded File';
+        const lower = name.toLowerCase();
+        const statusBanner = document.getElementById('upload-status-banner');
+        const statusText = document.getElementById('upload-status-text');
+
+        statusBanner.classList.remove('hidden');
+        statusText.textContent = `Reading "${name}"…`;
+
+        try {
+          let extracted = '';
+          if (lower.endsWith('.pdf')) {
+            extracted = await extractTextFromPDF(file);
+          } else if (lower.endsWith('.docx')) {
+            extracted = await extractTextFromDocx(file);
+          } else {
+            extracted = (await file.text()).trim();
+          }
+
+          if (!extracted) {
+            throw new Error('No readable text found in this file (scanned image PDFs need OCR first).');
+          }
+
+          const deck = getActiveDeck();
+          deck.sourceText = extracted;
+          if (!deck.title || deck.title.startsWith('Study Deck')) {
+            deck.title = name.replace(/\.[^/.]+$/, '');
+          }
+          saveState();
+          renderDeckControls();
+          syncSourceTextareaFromDeck();
+
+          statusText.textContent = `Loaded "${name}" (${extracted.length.toLocaleString()} characters). Click "Generate Multiple Choice" below!`;
+          showToast(`Imported "${name}" successfully!`, 'success');
+        } catch (err) {
+          statusBanner.classList.add('hidden');
+          showToast(err.message || 'Could not read that file.', 'error');
+        }
+      }
+
+      async function importGoogleDocFromUrl() {
+        const input = document.getElementById('gdoc-url-input');
+        const rawUrl = (input.value || '').trim();
+        if (!rawUrl) {
+          showToast('Please paste a Google Doc link first.', 'warning');
+          return;
+        }
+        const match = rawUrl.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
+        if (!match) {
+          showToast('That does not look like a Google Doc link. Tip: In Google Docs, use File → Download → Microsoft Word (.docx) or PDF and upload it above.', 'warning');
+          return;
+        }
+
+        const docId = match[1];
+        const exportUrl = `https://docs.google.com/document/d/${docId}/export?format=txt`;
+        const statusBanner = document.getElementById('upload-status-banner');
+        const statusText = document.getElementById('upload-status-text');
+        statusBanner.classList.remove('hidden');
+        statusText.textContent = 'Fetching public Google Doc…';
+
+        try {
+          const res = await fetch(exportUrl);
+          if (!res.ok) throw new Error('Access blocked');
+          const text = (await res.text()).trim();
+          if (!text || text.toLowerCase().includes('<!doctype html')) {
+            throw new Error('Google Doc is not publicly accessible');
+          }
+          const deck = getActiveDeck();
+          deck.sourceText = text;
+          saveState();
+          syncSourceTextareaFromDeck();
+          input.value = '';
+          statusText.textContent = `Imported Google Doc (${text.length.toLocaleString()} characters). Click "Generate Multiple Choice"!`;
+          showToast('Google Doc imported!', 'success');
+        } catch (_) {
+          statusBanner.classList.add('hidden');
+          showToast('Browser security or doc privacy blocked direct fetch. In Google Docs, click File → Download → Microsoft Word (.docx) or PDF and upload it above!', 'warning');
+        }
+      }
+
+      // ---------- AI Multiple-Choice Generator + Local Fallback ----------
+      async function generateQuestionsWithAI(sourceText, count, existingTerms = []) {
+        const trimmedSource = sourceText.trim().slice(0, 18000);
+        const systemInstruction = 'You are an expert teacher creating rigorous, clear multiple-choice study questions strictly grounded in the provided study document. Every question must test genuine comprehension, include 1 unambiguously correct answer, 3 plausible wrong distractors from the same subject domain, and a concise 1-2 sentence reasoning explaining why the correct answer is right.';
+        const avoidText = existingTerms.length > 0
+          ? `\nTry to cover new concepts not already in this list: ${existingTerms.slice(-20).join(', ')}`
+          : '';
+        const userPrompt = `Create ${count} multiple-choice study questions based ONLY on the study material below.${avoidText}\n\nSTUDY MATERIAL:\n${trimmedSource}`;
+
+        const payload = {
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  term: { type: 'STRING', description: 'Short 2-5 word topic or concept label' },
+                  question: { type: 'STRING', description: 'Clear multiple-choice question testing understanding of this concept' },
+                  answer: { type: 'STRING', description: 'The single correct answer' },
+                  distractors: {
+                    type: 'ARRAY',
+                    items: { type: 'STRING' },
+                    description: 'Exactly 3 plausible but incorrect answer choices'
+                  },
+                  reasoning: { type: 'STRING', description: 'Short 1-2 sentence explanation of why the correct answer is right' }
+                },
+                required: ['term', 'question', 'answer', 'distractors', 'reasoning']
+              }
+            }
+          }
+        };
+
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+        const response = await fetchWithBackoff(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }, 2);
+
+        const result = await response.json();
+        const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) throw new Error('Empty AI response');
+        const parsed = JSON.parse(rawText);
+        if (!Array.isArray(parsed) || parsed.length === 0) {
+          throw new Error('No questions returned');
+        }
+        return parsed.map(createConceptObject).filter(c => c.question && c.answer);
+      }
+
+      // Local fallback parser if AI API is unreachable
+      function parseContentTextFallback(rawText, maxCount = 12) {
+        const lines = rawText
+          .split(/\r?\n/)
+          .map(l => l.trim())
+          .filter(l => l.length > 8);
+
+        const results = [];
+        for (const line of lines) {
+          if (results.length >= maxCount) break;
+          // Format: Term | Answer | Reasoning
+          if (line.includes('|')) {
+            const parts = line.split('|').map(p => p.trim()).filter(Boolean);
+            if (parts.length >= 2) {
+              results.push({
+                term: parts[0],
+                question: `Which option best describes ${parts[0]}?`,
+                answer: parts[1],
+                distractors: [],
+                reasoning: parts[2] || `${parts[0]} refers to ${parts[1]}.`
+              });
+              continue;
+            }
+          }
+          // Format: Term: Definition
+          const colonIdx = line.indexOf(':');
+          if (colonIdx > 1 && colonIdx < 65) {
+            const term = line.slice(0, colonIdx).replace(/^[-•*\d.)\s]+/, '').trim();
+            const def = line.slice(colonIdx + 1).trim();
+            if (term.length >= 2 && def.length >= 5) {
+              results.push({
+                term,
+                question: `According to the study material, what is ${term}?`,
+                answer: def,
+                distractors: [],
+                reasoning: `${term}: ${def}`
+              });
+              continue;
+            }
+          }
+          // Sentence fallback: split around " is " / " are " / " means "
+          const match = line.match(/^([A-Za-z0-9\s,'"()-]{3,55}?)\s+(is|are|refers to|means|causes)\s+(.{10,})$/i);
+          if (match) {
+            const subject = match[1].replace(/^[-•*\d.)\s]+/, '').trim();
+            const verb = match[2];
+            const predicate = match[3].replace(/\.$/, '').trim();
+            results.push({
+              term: subject,
+              question: `Which statement accurately describes ${subject}?`,
+              answer: `${subject} ${verb} ${predicate}.`,
+              distractors: [],
+              reasoning: `From your notes: ${subject} ${verb} ${predicate}.`
+            });
+          }
+        }
+
+        // Cross-populate distractors from other parsed answers
+        return results.map((item, idx) => {
+          const others = results
+            .filter((_, j) => j !== idx)
+            .map(o => o.answer)
+            .filter(a => a.toLowerCase() !== item.answer.toLowerCase());
+          item.distractors = shuffle(others).slice(0, 3);
+          return createConceptObject(item);
+        });
+      }
+
+      async function handleGenerateMultipleChoice() {
+        const sourceText = (document.getElementById('source-textarea').value || '').trim();
+        if (sourceText.length < 20) {
+          showToast('Please upload a PDF/Google Doc or paste at least a couple sentences of study content first.', 'warning');
+          return;
+        }
+
+        const deck = getActiveDeck();
+        deck.sourceText = sourceText;
+        saveState();
+
+        const count = Number(document.getElementById('question-count-select').value) || 10;
+        const btn = document.getElementById('generate-mc-btn');
+        const spinner = document.getElementById('generate-mc-spinner');
+        const label = document.getElementById('generate-mc-label');
+
+        btn.disabled = true;
+        spinner.classList.remove('hidden');
+        label.textContent = 'Generating Questions…';
+
+        try {
+          const existingTerms = state.concepts.map(c => c.term);
+          const generated = await generateQuestionsWithAI(sourceText, count, existingTerms);
+          state.concepts = [...state.concepts, ...generated];
+          clearVariantCache();
+          saveState();
+          renderConceptsList();
+          renderDeckControls();
+          renderStats();
+          showToast(`Generated ${generated.length} adaptive multiple-choice questions!`, 'success');
+        } catch (_) {
+          // Smooth offline fallback
+          const fallback = parseContentTextFallback(sourceText, count);
+          if (fallback.length > 0) {
+            state.concepts = [...state.concepts, ...fallback];
+            clearVariantCache();
+            saveState();
+            renderConceptsList();
+            renderDeckControls();
+            renderStats();
+            showToast(`Added ${fallback.length} questions using offline parser (AI service unavailable).`, 'warning');
+          } else {
+            showToast('Could not generate questions right now. Try formatting notes as "Term: Definition" or try again.', 'error');
+          }
+        } finally {
+          btn.disabled = false;
+          spinner.classList.add('hidden');
+          label.textContent = 'Generate Multiple Choice';
+        }
+      }
+
+      // ---------- Adaptive Rephrasing Engine (Same Content, Newly Worded Questions) ----------
+      function getRelevantSourceExcerpt(sourceText, concept) {
+        if (!sourceText || !sourceText.trim()) return '';
+        const clean = sourceText.trim();
+        if (clean.length <= 3500) return clean;
+
+        const keywords = `${concept.term} ${concept.answer}`
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter(w => w.length >= 4);
+
+        const chunks = clean.split(/\n{2,}/).filter(Boolean);
+        const scored = chunks.map(chunk => {
+          const lower = chunk.toLowerCase();
+          const hits = keywords.reduce((sum, kw) => sum + (lower.includes(kw) ? 1 : 0), 0);
+          return { chunk, hits };
+        });
+
+        const best = scored.filter(s => s.hits > 0).sort((a, b) => b.hits - a.hits);
+        if (best.length === 0) return clean.slice(0, 3500);
+
+        let excerpt = '';
+        for (const item of best) {
+          if (excerpt.length + item.chunk.length > 3500) break;
+          excerpt += (excerpt ? '\n\n' : '') + item.chunk;
+        }
+        return excerpt || clean.slice(0, 3500);
+      }
+
+      async function generateVariantQuestionWithAI(concept) {
+        const deck = getActiveDeck();
+        const excerpt = deck ? getRelevantSourceExcerpt(deck.sourceText, concept) : '';
+        const askedList = Array.isArray(concept.askedVariants) ? concept.askedVariants : [];
+        const previouslyAsked = [concept.question, ...askedList]
+          .filter(Boolean)
+          .filter((v, i, a) => a.indexOf(v) === i)
+          .slice(-6);
+
+        const angles = [
+          'a short real-world or classroom scenario applying this concept',
+          'a cause-and-effect or "what happens if" question',
+          'a reverse identification question (describe the concept/effect and ask which term or principle it represents)',
+          'a conceptual contrast question distinguishing the true fact from common misconceptions'
+        ];
+        const chosenAngle = angles[Math.floor(Math.random() * angles.length)];
+
+        const systemInstruction = 'You are an expert adaptive tutor. Rewrite a single multiple-choice question so it tests genuine understanding of the exact same concept and factual content—never allowing students to rely on memorized phrasing. Stay 100% faithful to the provided concept and source material. Return 1 unambiguously correct answer, 3 plausible wrong distractors, and a short 1-2 sentence explanation of why the correct answer is right.';
+        const userPrompt = `Create 1 NEWLY WORDED multiple-choice question testing the exact same concept below.
+Preferred question style: ${chosenAngle}.
+
+CONCEPT TOPIC: ${concept.term}
+ORIGINAL ANSWER: ${concept.answer}
+KEY REASONING: ${concept.reasoning}
+${previouslyAsked.length ? `\nDO NOT repeat or closely copy these previously asked phrasings:\n- ${previouslyAsked.join('\n- ')}` : ''}
+${excerpt ? `\nRELEVANT SOURCE MATERIAL EXCERPT:\n${excerpt}` : ''}`;
+
+        const payload = {
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                style: { type: 'STRING', description: '2-3 word label like Scenario Check, Cause & Effect, Reverse Match, or Applied Recall' },
+                question: { type: 'STRING', description: 'Freshly worded multiple-choice question testing the same concept' },
+                answer: { type: 'STRING', description: 'The single correct answer matching this new wording' },
+                distractors: {
+                  type: 'ARRAY',
+                  items: { type: 'STRING' },
+                  description: 'Exactly 3 plausible but incorrect choices'
+                },
+                reasoning: { type: 'STRING', description: 'Short 1-2 sentence explanation of why the correct answer is right' }
+              },
+              required: ['style', 'question', 'answer', 'distractors', 'reasoning']
+            }
+          }
+        };
+
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+        const response = await fetchWithBackoff(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        }, 1);
+
+        const result = await response.json();
+        const rawJson = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawJson) throw new Error('Empty variant');
+        const parsed = JSON.parse(rawJson);
+        if (!parsed || !parsed.question || !parsed.answer) throw new Error('Incomplete variant');
+
+        const cleanAnswer = String(parsed.answer).trim();
+        const cleanDistractors = Array.isArray(parsed.distractors)
+          ? parsed.distractors
+              .map(d => String(d || '').trim())
+              .filter(d => d && d.toLowerCase() !== cleanAnswer.toLowerCase())
+              .filter((v, i, a) => a.findIndex(x => x.toLowerCase() === v.toLowerCase()) === i)
+              .slice(0, 3)
+          : [];
+
+        return {
+          style: String(parsed.style || 'Rephrased Check').trim(),
+          question: String(parsed.question).trim(),
+          answer: cleanAnswer,
+          distractors: cleanDistractors,
+          reasoning: String(parsed.reasoning || concept.reasoning).trim()
+        };
+      }
+
+      function prefetchVariantForConcept(concept) {
+        if (!concept || prefetchedVariants.has(concept.id)) return;
+        const promise = generateVariantQuestionWithAI(concept).catch(() => null);
+        prefetchedVariants.set(concept.id, promise);
+      }
+
+      function buildLocalRephrasedQuestion(concept) {
+        const otherConcepts = shuffle(state.concepts.filter(c => c.id !== concept.id));
+        const canFlipToTerm =
+          otherConcepts.length >= 2 &&
+          concept.term &&
+          concept.answer &&
+          concept.term.toLowerCase() !== concept.answer.toLowerCase();
+
+        if (canFlipToTerm && Math.random() < 0.5) {
+          const distractors = otherConcepts
+            .map(c => c.term)
+            .filter(t => t && t.toLowerCase() !== concept.term.toLowerCase())
+            .filter((v, i, a) => a.indexOf(v) === i)
+            .slice(0, 3);
+          return {
+            conceptId: concept.id,
+            typeLabel: 'Reverse Match',
+            promptLabel: 'Which topic matches this description?',
+            questionText: concept.answer,
+            correctText: concept.term,
+            options: shuffle([concept.term, ...distractors]),
+            reasoning: concept.reasoning || `${concept.term}: ${concept.answer}`,
+            isRephrased: true
+          };
+        }
+
+        const stems = [
+          `Thinking about "${concept.term}", which of the following statements is accurate?`,
+          `Based on your study material, which option best explains "${concept.term}"?`,
+          `Review check — which choice correctly corresponds to "${concept.term}"?`,
+          `Which option reflects the key idea behind "${concept.term}"?`
+        ];
+        const prev = concept.askedVariants || [];
+        const unused = stems.filter(s => !prev.includes(s));
+        const chosenStem = unused.length > 0
+          ? unused[Math.floor(Math.random() * unused.length)]
+          : stems[Math.floor(Math.random() * stems.length)];
+
+        const distractors = Array.isArray(concept.distractors) ? [...concept.distractors] : [];
+        for (const other of otherConcepts) {
+          if (distractors.length >= 3) break;
+          if (other.answer && other.answer.toLowerCase() !== concept.answer.toLowerCase() && !distractors.includes(other.answer)) {
+            distractors.push(other.answer);
+          }
+        }
+
+        return {
+          conceptId: concept.id,
+          typeLabel: 'Rephrased Review',
+          promptLabel: 'Reworded concept check:',
+          questionText: chosenStem,
+          correctText: concept.answer,
+          options: shuffle([concept.answer, ...distractors.slice(0, 3)]),
+          reasoning: concept.reasoning || `${concept.term}: ${concept.answer}`,
+          isRephrased: true
+        };
+      }
+
+      // ---------- Adaptive Selection & Quiz Engine ----------
+      function pickAdaptiveConcept() {
+        let pool = state.concepts;
+        if (state.focusMode === 'weak') {
+          const weak = pool.filter(c => c.mastery < 70 || c.missedRecently);
+          if (weak.length > 0) pool = weak;
+        }
+        if (pool.length === 1) return pool[0];
+
+        const candidates = pool.filter(c => c.id !== lastConceptId);
+        const list = candidates.length > 0 ? candidates : pool;
+
+        const weights = list.map(c => {
+          let w = Math.max(5, 110 - c.mastery);
+          if (c.missedRecently) w *= 2.8;
+          if (c.attempts === 0) w *= 1.35;
+          return w;
+        });
+
+        const total = weights.reduce((a, b) => a + b, 0);
+        let r = Math.random() * total;
+        for (let i = 0; i < list.length; i++) {
+          r -= weights[i];
+          if (r <= 0) return list[i];
+        }
+        return list[list.length - 1];
+      }
+
+      function buildQuestion(concept, variant = null) {
+        const otherConcepts = shuffle(state.concepts.filter(c => c.id !== concept.id));
+
+        if (variant && variant.question && variant.answer) {
+          const distractors = Array.isArray(variant.distractors) ? [...variant.distractors] : [];
+          for (const other of otherConcepts) {
+            if (distractors.length >= 3) break;
+            if (other.answer && other.answer.toLowerCase() !== variant.answer.toLowerCase() && !distractors.includes(other.answer)) {
+              distractors.push(other.answer);
+            }
+          }
+          return {
+            conceptId: concept.id,
+            typeLabel: variant.style || 'Rephrased Check',
+            promptLabel: `Adapted question (${concept.term}):`,
+            questionText: variant.question,
+            correctText: variant.answer,
+            options: shuffle([variant.answer, ...distractors.slice(0, 3)]),
+            reasoning: variant.reasoning || concept.reasoning || `${concept.term}: ${concept.answer}`,
+            isRephrased: true
+          };
+        }
+
+        const distractors = Array.isArray(concept.distractors) ? [...concept.distractors] : [];
+        for (const other of otherConcepts) {
+          if (distractors.length >= 3) break;
+          if (other.answer && other.answer.toLowerCase() !== concept.answer.toLowerCase() && !distractors.includes(other.answer)) {
+            distractors.push(other.answer);
+          }
+        }
+
+        return {
+          conceptId: concept.id,
+          typeLabel: concept.term || 'Multiple Choice',
+          promptLabel: 'Choose the best answer:',
+          questionText: concept.question || `Which option best describes "${concept.term}"?`,
+          correctText: concept.answer,
+          options: shuffle([concept.answer, ...distractors.slice(0, 3)]),
+          reasoning: concept.reasoning || `${concept.term}: ${concept.answer}`,
+          isRephrased: false
+        };
+      }
+
+      async function loadNextQuestion() {
+        const emptyEl = document.getElementById('quiz-empty-state');
+        const cardEl = document.getElementById('quiz-card');
+        const loadingEl = document.getElementById('question-loading-state');
+        const activeBodyEl = document.getElementById('question-active-body');
+        const rephrasedBadge = document.getElementById('question-rephrased-badge');
+        const token = ++questionLoadToken;
+
+        if (state.concepts.length === 0) {
+          isQuestionLoading = false;
+          emptyEl.classList.remove('hidden');
+          cardEl.classList.add('hidden');
+          const titleEl = document.getElementById('empty-state-title');
+          const descEl = document.getElementById('empty-state-desc');
+          const loginBtn = document.getElementById('empty-teacher-login-btn');
+          const gotoBtn = document.getElementById('empty-goto-teacher-btn');
+          const emptyCopyBtn = document.getElementById('empty-copy-embed-btn');
+          const emptyCanvasBtn = document.getElementById('empty-canvas-kit-btn');
+          if (currentRole === 'student') {
+            titleEl.textContent = 'No study material uploaded yet';
+            if (state.embedHideTeacherLogin) {
+              descEl.textContent = 'Your teacher has not published questions to this study activity yet.';
+              loginBtn.classList.add('hidden');
+            } else {
+              descEl.innerHTML = 'Ask your teacher to click <strong>Teacher Login</strong> (default PIN: <strong>1234</strong>) and upload a PDF or Google Doc.';
+              loginBtn.classList.remove('hidden');
+            }
+            gotoBtn.classList.add('hidden');
+          } else {
+            titleEl.textContent = 'No questions generated yet';
+            descEl.textContent = 'Go to "Upload & Content" to upload a PDF or Google Doc and generate endless multiple-choice questions.';
+            loginBtn.classList.add('hidden');
+            gotoBtn.classList.remove('hidden');
+          }
+          emptyCopyBtn.classList.toggle('hidden', Boolean(state.embedHideTeacherLogin));
+          if (emptyCanvasBtn) {
+            emptyCanvasBtn.classList.toggle('hidden', Boolean(state.embedHideTeacherLogin));
+          }
+          return;
+        }
+
+        emptyEl.classList.add('hidden');
+        cardEl.classList.remove('hidden');
+
+        const concept = pickAdaptiveConcept();
+        lastConceptId = concept.id;
+        questionAnswered = false;
+
+        document.getElementById('feedback-box').classList.add('hidden');
+        document.getElementById('next-question-btn').classList.add('hidden');
+
+        // Adaptive priority badge
+        const badge = document.getElementById('question-badge');
+        if (concept.missedRecently) {
+          badge.textContent = 'Priority Review (Missed Recently)';
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-700';
+        } else if (concept.mastery < 50) {
+          badge.textContent = 'Needs Focus';
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-700';
+        } else if (concept.mastery >= 80) {
+          badge.textContent = 'Mastery Check';
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700';
+        } else {
+          badge.textContent = 'Building Mastery';
+          badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-700';
+        }
+
+        document.getElementById('question-mastery-bar').style.width = `${concept.mastery}%`;
+        document.getElementById('question-mastery-pct').textContent = `${concept.mastery}%`;
+
+        // Generate a freshly reworded question when revisiting or reviewing a missed concept
+        const needsFreshVariant = concept.attempts > 0 || concept.missedRecently;
+        let builtQuestion = null;
+
+        if (needsFreshVariant) {
+          isQuestionLoading = true;
+          loadingEl.classList.remove('hidden');
+          activeBodyEl.classList.add('hidden');
+          rephrasedBadge.classList.add('hidden');
+          document.getElementById('question-type-label').textContent = 'Adapting…';
+
+          try {
+            let variantPromise = prefetchedVariants.get(concept.id);
+            if (variantPromise) {
+              prefetchedVariants.delete(concept.id);
+            } else {
+              variantPromise = generateVariantQuestionWithAI(concept).catch(() => null);
+            }
+            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(null), 6500));
+            const variant = await Promise.race([variantPromise, timeoutPromise]);
+
+            if (token !== questionLoadToken) return;
+            builtQuestion = variant ? buildQuestion(concept, variant) : buildLocalRephrasedQuestion(concept);
+          } catch (_) {
+            if (token !== questionLoadToken) return;
+            builtQuestion = buildLocalRephrasedQuestion(concept);
+          } finally {
+            if (token === questionLoadToken) {
+              isQuestionLoading = false;
+              loadingEl.classList.add('hidden');
+              activeBodyEl.classList.remove('hidden');
+            }
+          }
+        } else {
+          isQuestionLoading = false;
+          loadingEl.classList.add('hidden');
+          activeBodyEl.classList.remove('hidden');
+          builtQuestion = buildQuestion(concept, null);
+        }
+
+        if (token !== questionLoadToken) return;
+        currentQuestion = builtQuestion;
+
+        rephrasedBadge.classList.toggle('hidden', !currentQuestion.isRephrased);
+        document.getElementById('question-type-label').textContent = currentQuestion.typeLabel;
+        document.getElementById('question-prompt-label').textContent = currentQuestion.promptLabel;
+        document.getElementById('question-text').textContent = currentQuestion.questionText;
+
+        const container = document.getElementById('options-container');
+        container.innerHTML = currentQuestion.options.map((opt, idx) => `
+          <button
+            type="button"
+            data-option-index="${idx}"
+            class="quiz-option-btn w-full text-left p-4 rounded-xl border-2 border-slate-200 bg-white hover:border-indigo-400 hover:bg-indigo-50/40 transition flex items-start gap-3.5 cursor-pointer group"
+          >
+            <span class="w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-indigo-100 text-slate-600 group-hover:text-indigo-700 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5 transition">
+              ${idx + 1}
+            </span>
+            <span class="text-sm sm:text-base font-medium text-slate-800 leading-snug">${escapeHtml(opt)}</span>
+          </button>
+        `).join('');
+
+        container.querySelectorAll('.quiz-option-btn').forEach(btn => {
+          btn.addEventListener('click', () => handleAnswer(Number(btn.dataset.optionIndex)));
+        });
+      }
+
+      function handleAnswer(selectedIndex) {
+        if (questionAnswered || isQuestionLoading || !currentQuestion) return;
+        questionAnswered = true;
+
+        const selectedText = currentQuestion.options[selectedIndex];
+        const isCorrect = selectedText === currentQuestion.correctText;
+        const concept = state.concepts.find(c => c.id === currentQuestion.conceptId);
+
+        state.session.answered += 1;
+        if (isCorrect) {
+          state.session.correct += 1;
+          state.session.streak += 1;
+        } else {
+          state.session.streak = 0;
+        }
+
+        if (concept) {
+          concept.attempts += 1;
+          if (!Array.isArray(concept.askedVariants)) concept.askedVariants = [];
+          if (currentQuestion.questionText && !concept.askedVariants.includes(currentQuestion.questionText)) {
+            concept.askedVariants.push(currentQuestion.questionText);
+            if (concept.askedVariants.length > 6) {
+              concept.askedVariants = concept.askedVariants.slice(-6);
+            }
+          }
+          if (isCorrect) {
+            concept.correct += 1;
+            concept.mastery = Math.min(100, concept.mastery + (concept.missedRecently ? 18 : 22));
+            concept.missedRecently = false;
+          } else {
+            concept.mastery = Math.max(0, concept.mastery - 25);
+            concept.missedRecently = true;
+          }
+
+          document.getElementById('question-mastery-bar').style.width = `${concept.mastery}%`;
+          document.getElementById('question-mastery-pct').textContent = `${concept.mastery}%`;
+
+          // Pre-generate a newly worded variation in the background for next time
+          clearVariantCache(concept.id);
+          prefetchVariantForConcept(concept);
+        }
+
+        saveState();
+        renderStats();
+
+        // Highlight option states
+        const buttons = document.querySelectorAll('.quiz-option-btn');
+        buttons.forEach((btn, idx) => {
+          btn.disabled = true;
+          btn.classList.remove('hover:border-indigo-400', 'hover:bg-indigo-50/40', 'cursor-pointer');
+          const optText = currentQuestion.options[idx];
+          if (optText === currentQuestion.correctText) {
+            btn.className = 'quiz-option-btn w-full text-left p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50 flex items-start gap-3.5';
+          } else if (idx === selectedIndex && !isCorrect) {
+            btn.className = 'quiz-option-btn w-full text-left p-4 rounded-xl border-2 border-rose-500 bg-rose-50 flex items-start gap-3.5';
+          } else {
+            btn.className = 'quiz-option-btn w-full text-left p-4 rounded-xl border-2 border-slate-200 bg-slate-50/60 opacity-60 flex items-start gap-3.5';
+          }
+        });
+
+        // Show feedback + short reasoning
+        const feedbackBox = document.getElementById('feedback-box');
+        const feedbackIcon = document.getElementById('feedback-icon');
+        const feedbackHeading = document.getElementById('feedback-heading');
+        const feedbackCorrection = document.getElementById('feedback-correction');
+        const feedbackReasoning = document.getElementById('feedback-reasoning');
+
+        feedbackBox.classList.remove('hidden');
+        feedbackReasoning.textContent = currentQuestion.reasoning;
+
+        if (isCorrect) {
+          feedbackBox.className = 'rounded-2xl p-5 border border-emerald-200 bg-emerald-50 animate-fade-in space-y-2.5';
+          feedbackIcon.className = 'w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5';
+          feedbackIcon.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>`;
+          feedbackHeading.className = 'text-base font-bold text-emerald-900';
+          feedbackHeading.textContent = 'Correct! Nice understanding.';
+          feedbackCorrection.classList.add('hidden');
+        } else {
+          feedbackBox.className = 'rounded-2xl p-5 border border-rose-200 bg-rose-50 animate-fade-in space-y-2.5';
+          feedbackIcon.className = 'w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5';
+          feedbackIcon.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>`;
+          feedbackHeading.className = 'text-base font-bold text-rose-900';
+          feedbackHeading.textContent = 'Not quite — we\'ll reword this concept and bring it back soon.';
+          feedbackCorrection.classList.remove('hidden');
+          feedbackCorrection.innerHTML = `Correct Answer: <span class="text-emerald-700">${escapeHtml(currentQuestion.correctText)}</span>`;
+        }
+
+        document.getElementById('next-question-btn').classList.remove('hidden');
+      }
+
+      // ---------- UI Rendering ----------
+      function renderRoleUI() {
+        const isTeacher = currentRole === 'teacher';
+        const banner = document.getElementById('role-banner');
+        const badge = document.getElementById('role-badge');
+        const bannerText = document.getElementById('role-banner-text');
+        const authBtn = document.getElementById('teacher-auth-btn');
+        const lockBtn = document.getElementById('teacher-lock-btn');
+        const topCopyBtn = document.getElementById('top-copy-embed-btn');
+        const topCanvasBtn = document.getElementById('top-canvas-kit-btn');
+
+        // Hide Copy Code and Host & Canvas buttons inside locked student-only embeds
+        topCopyBtn.classList.toggle('hidden', Boolean(state.embedHideTeacherLogin));
+        if (topCanvasBtn) {
+          topCanvasBtn.classList.toggle('hidden', Boolean(state.embedHideTeacherLogin));
+        }
+
+        if (isTeacher) {
+          banner.className = 'bg-amber-600 text-white text-xs sm:text-sm transition-colors';
+          badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-800/80 text-amber-50 shrink-0';
+          badge.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg> Teacher Mode`;
+          bannerText.className = 'truncate text-amber-50 font-medium';
+          bannerText.textContent = 'Unlocked — upload PDFs/Google Docs, edit questions, and configure student lock.';
+          topCopyBtn.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-amber-800 hover:bg-amber-50 font-bold text-xs shadow-sm transition cursor-pointer' + (state.embedHideTeacherLogin ? ' hidden' : '');
+          if (topCanvasBtn) {
+            topCanvasBtn.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white font-bold text-xs shadow-sm transition cursor-pointer' + (state.embedHideTeacherLogin ? ' hidden' : '');
+          }
+          authBtn.classList.add('hidden');
+          lockBtn.classList.remove('hidden');
+        } else {
+          banner.className = 'bg-emerald-700 text-white text-xs sm:text-sm transition-colors';
+          badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-800/80 text-emerald-100 shrink-0';
+          badge.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg> Student Mode`;
+          bannerText.className = 'truncate text-emerald-50 font-medium';
+          bannerText.textContent = 'Read-only study view — content is locked by your teacher.';
+          topCopyBtn.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-xs shadow-sm transition cursor-pointer' + (state.embedHideTeacherLogin ? ' hidden' : '');
+          if (topCanvasBtn) {
+            topCanvasBtn.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs shadow-sm transition cursor-pointer' + (state.embedHideTeacherLogin ? ' hidden' : '');
+          }
+          authBtn.classList.toggle('hidden', Boolean(state.embedHideTeacherLogin));
+          lockBtn.classList.add('hidden');
+        }
+
+        document.getElementById('tab-btn-manage').classList.toggle('hidden', !isTeacher);
+        document.getElementById('tab-btn-settings').classList.toggle('hidden', !isTeacher);
+
+        // Hide reset progress button for students if teacher disabled it
+        const resetBtn = document.getElementById('reset-progress-btn');
+        resetBtn.classList.toggle('hidden', !isTeacher && !state.allowStudentReset);
+
+        if (!isTeacher && (state.activeTab === 'manage' || state.activeTab === 'settings')) {
+          switchTab('study');
+        }
+      }
+
+      function renderStats() {
+        const deck = getActiveDeck();
+        const deckPill = document.getElementById('active-deck-pill');
+        if (deckPill && deck) deckPill.textContent = deck.title;
+
+        const answered = state.session.answered || 0;
+        const correct = state.session.correct || 0;
+        const accuracy = answered > 0 ? `${Math.round((correct / answered) * 100)}%` : '—';
+        const mastered = state.concepts.filter(c => c.mastery >= 80).length;
+
+        document.getElementById('stat-answered').textContent = String(answered);
+        document.getElementById('stat-accuracy').textContent = accuracy;
+        document.getElementById('stat-streak').textContent = String(state.session.streak || 0);
+        document.getElementById('stat-mastered').textContent = `${mastered} / ${state.concepts.length}`;
+
+        const allBtn = document.getElementById('focus-all-btn');
+        const weakBtn = document.getElementById('focus-weak-btn');
+        if (allBtn && weakBtn) {
+          const isWeak = state.focusMode === 'weak';
+          allBtn.className = !isWeak
+            ? 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer bg-white text-indigo-700 shadow-sm'
+            : 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer text-slate-600 hover:text-slate-900';
+          weakBtn.className = isWeak
+            ? 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer bg-white text-rose-700 shadow-sm'
+            : 'px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer text-slate-600 hover:text-slate-900';
+        }
+      }
+
+      function switchTab(tabName) {
+        if (currentRole === 'student' && (tabName === 'manage' || tabName === 'settings')) {
+          tabName = 'study';
+        }
+        state.activeTab = tabName;
+
+        ['study', 'progress', 'manage', 'settings'].forEach(t => {
+          const sec = document.getElementById(`tab-${t}`);
+          const btn = document.getElementById(`tab-btn-${t}`);
+          const active = t === tabName;
+          if (sec) sec.classList.toggle('hidden', !active);
+          if (btn) {
+            const isHidden = btn.classList.contains('hidden');
+            btn.className = active
+              ? `tab-btn px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition cursor-pointer bg-indigo-600 text-white shadow-sm${isHidden ? ' hidden' : ''}`
+              : `tab-btn px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer text-slate-600 hover:bg-slate-100${isHidden ? ' hidden' : ''}`;
+          }
+        });
+
+        if (tabName === 'study') {
+          renderStats();
+          if (!currentQuestion || state.concepts.length === 0) {
+            loadNextQuestion();
+          }
+        } else if (tabName === 'progress') {
+          renderMasteryDashboard();
+        } else if (tabName === 'manage') {
+          renderDeckControls();
+          syncSourceTextareaFromDeck();
+          renderConceptsList();
+        } else if (tabName === 'settings') {
+          const resetToggle = document.getElementById('toggle-student-reset');
+          if (resetToggle) resetToggle.checked = Boolean(state.allowStudentReset);
+          const hideToggle = document.getElementById('toggle-hide-teacher-in-embed');
+          if (hideToggle) hideToggle.checked = Boolean(state.hideTeacherInEmbed);
+        }
+      }
+
+      function formatSnapshotTimestamp(date = new Date()) {
+        try {
+          return date.toLocaleString(undefined, {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit'
+          });
+        } catch (_) {
+          return date.toLocaleString();
+        }
+      }
+
+      // Keeps the mobile Mastery Snapshot card synced for Canvas screenshot turn-ins
+      function renderMasterySnapshot() {
+        const deck = getActiveDeck();
+        const titleEl = document.getElementById('snapshot-deck-title');
+        const pillEl = document.getElementById('snapshot-summary-pill');
+        const nameInput = document.getElementById('snapshot-student-name');
+        const tsEl = document.getElementById('snapshot-timestamp');
+        if (!titleEl || !pillEl || !nameInput || !tsEl) return;
+
+        const answered = state.session.answered || 0;
+        const correct = state.session.correct || 0;
+        const accuracy = answered > 0 ? `${Math.round((correct / answered) * 100)}%` : '—';
+        const mastered = state.concepts.filter(c => c.mastery >= 80).length;
+
+        titleEl.textContent = deck ? deck.title : 'Study Deck';
+        pillEl.textContent = `${mastered}/${state.concepts.length} mastered • ${answered} answered (${accuracy})`;
+        if (document.activeElement !== nameInput) {
+          nameInput.value = state.studentName || '';
+        }
+        tsEl.textContent = formatSnapshotTimestamp();
+      }
+
+      function renderMasteryDashboard() {
+        renderMasterySnapshot();
+        const total = state.concepts.length;
+        const mastered = state.concepts.filter(c => c.mastery >= 80).length;
+        const learning = state.concepts.filter(c => c.mastery >= 50 && c.mastery < 80).length;
+        const needsWork = state.concepts.filter(c => c.mastery < 50).length;
+
+        document.getElementById('progress-total').textContent = String(total);
+        document.getElementById('progress-mastered').textContent = String(mastered);
+        document.getElementById('progress-learning').textContent = String(learning);
+        document.getElementById('progress-needs-work').textContent = String(needsWork);
+
+        const emptyEl = document.getElementById('mastery-empty');
+        const listEl = document.getElementById('mastery-list');
+        if (total === 0) {
+          emptyEl.classList.remove('hidden');
+          listEl.innerHTML = '';
+          return;
+        }
+        emptyEl.classList.add('hidden');
+
+        const sorted = [...state.concepts].sort((a, b) => {
+          if (a.missedRecently !== b.missedRecently) return a.missedRecently ? -1 : 1;
+          return a.mastery - b.mastery;
+        });
+
+        listEl.innerHTML = sorted.map(c => {
+          const barColor = c.mastery >= 80 ? 'bg-emerald-500' : c.mastery >= 50 ? 'bg-indigo-500' : 'bg-rose-500';
+          const pill = c.missedRecently
+            ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700">Missed Recently</span>'
+            : c.mastery >= 80
+              ? '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700">Mastered</span>'
+              : '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-700">In Progress</span>';
+          return `
+            <div class="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="min-w-0 flex-1 space-y-1">
+                <div class="flex items-center flex-wrap gap-2">
+                  <span class="text-sm font-bold text-slate-900">${escapeHtml(c.term)}</span>
+                  ${pill}
+                </div>
+                <p class="text-xs text-slate-500 truncate">${escapeHtml(c.question || c.answer)}</p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <span class="text-xs text-slate-500 font-medium">${c.correct}/${c.attempts} right</span>
+                <div class="w-24 h-2.5 rounded-full bg-slate-200 overflow-hidden">
+                  <div class="h-full ${barColor} rounded-full" style="width: ${c.mastery}%"></div>
+                </div>
+                <span class="text-xs font-extrabold text-slate-700 w-9 text-right">${c.mastery}%</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function renderDeckControls() {
+        const select = document.getElementById('deck-select');
+        const titleInput = document.getElementById('deck-title-input');
+        const active = getActiveDeck();
+
+        select.innerHTML = state.decks.map(d =>
+          `<option value="${escapeHtml(d.id)}" ${d.id === active.id ? 'selected' : ''}>${escapeHtml(d.title)} (${d.concepts.length})</option>`
+        ).join('');
+        titleInput.value = active.title;
+        document.getElementById('active-deck-pill').textContent = active.title;
+      }
+
+      function syncSourceTextareaFromDeck() {
+        const active = getActiveDeck();
+        const ta = document.getElementById('source-textarea');
+        ta.value = active ? active.sourceText : '';
+        document.getElementById('source-char-count').textContent = `${ta.value.length.toLocaleString()} characters`;
+      }
+
+      function renderConceptsList() {
+        const countEl = document.getElementById('concept-count');
+        const emptyEl = document.getElementById('concepts-empty');
+        const listEl = document.getElementById('concepts-list');
+
+        countEl.textContent = String(state.concepts.length);
+        if (state.concepts.length === 0) {
+          emptyEl.classList.remove('hidden');
+          listEl.innerHTML = '';
+          return;
+        }
+        emptyEl.classList.add('hidden');
+
+        listEl.innerHTML = state.concepts.map((c, idx) => `
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-extrabold text-indigo-600 uppercase tracking-wider">Question ${idx + 1}</span>
+              <button type="button" data-delete-id="${escapeHtml(c.id)}" class="delete-concept-btn text-xs font-bold text-rose-600 hover:text-rose-800 cursor-pointer">
+                Delete
+              </button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-500 mb-1">Concept / Topic</label>
+                <input type="text" data-id="${escapeHtml(c.id)}" data-field="term" value="${escapeHtml(c.term)}" class="concept-edit-input w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-500 mb-1">Correct Answer</label>
+                <input type="text" data-id="${escapeHtml(c.id)}" data-field="answer" value="${escapeHtml(c.answer)}" class="concept-edit-input w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Question Prompt</label>
+              <textarea rows="2" data-id="${escapeHtml(c.id)}" data-field="question" class="concept-edit-input w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">${escapeHtml(c.question)}</textarea>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Wrong Answer Distractors (up to 3)</label>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                ${[0, 1, 2].map(dIdx => `
+                  <input type="text" data-id="${escapeHtml(c.id)}" data-field="distractor" data-distractor-index="${dIdx}" placeholder="Wrong option ${dIdx + 1}" value="${escapeHtml((Array.isArray(c.distractors) && c.distractors[dIdx]) ? c.distractors[dIdx] : '')}" class="concept-edit-input w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                `).join('')}
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">Why This Is Right (Short Reasoning)</label>
+              <textarea rows="2" data-id="${escapeHtml(c.id)}" data-field="reasoning" class="concept-edit-input w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">${escapeHtml(c.reasoning)}</textarea>
+            </div>
+          </div>
+        `).join('');
+
+        // Bind live inline editors for every concept field
+        listEl.querySelectorAll('.concept-edit-input').forEach(input => {
+          input.addEventListener('input', () => {
+            const concept = state.concepts.find(item => item.id === input.dataset.id);
+            if (!concept) return;
+            const field = input.dataset.field;
+
+            if (field === 'distractor') {
+              const card = input.closest('.rounded-2xl');
+              concept.distractors = card
+                ? Array.from(card.querySelectorAll('[data-field="distractor"]'))
+                    .map(el => el.value.trim())
+                    .filter(Boolean)
+                : [];
+            } else {
+              concept[field] = input.value;
+            }
+
+            concept.askedVariants = [];
+            clearVariantCache(concept.id);
+            if (currentQuestion && currentQuestion.conceptId === concept.id) {
+              currentQuestion = null;
+            }
+            saveState();
+          });
+        });
+
+        // Bind delete button for each question card
+        listEl.querySelectorAll('.delete-concept-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const deleteId = btn.dataset.deleteId;
+            state.concepts = state.concepts.filter(item => item.id !== deleteId);
+            clearVariantCache(deleteId);
+            if (currentQuestion && currentQuestion.conceptId === deleteId) {
+              currentQuestion = null;
+            }
+            saveState();
+            renderConceptsList();
+            renderDeckControls();
+            renderStats();
+            showToast('Question deleted.', 'info');
+          });
+        });
+      }
+
+      // ---------- Role & Modal Helpers ----------
+      function openPinModal() {
+        const modal = document.getElementById('pin-modal');
+        const input = document.getElementById('pin-modal-input');
+        const errorEl = document.getElementById('pin-modal-error');
+        input.value = '';
+        errorEl.classList.add('hidden');
+        modal.classList.remove('hidden');
+        setTimeout(() => input.focus(), 30);
+      }
+
+      function closePinModal() {
+        document.getElementById('pin-modal').classList.add('hidden');
+        document.getElementById('pin-modal-error').classList.add('hidden');
+      }
+
+      function attemptTeacherUnlock() {
+        const input = document.getElementById('pin-modal-input');
+        const errorEl = document.getElementById('pin-modal-error');
+        if (input.value.trim() === state.teacherPin) {
+          currentRole = 'teacher';
+          closePinModal();
+          renderRoleUI();
+          switchTab('manage');
+          showToast('Teacher Mode unlocked.', 'success');
+        } else {
+          errorEl.classList.remove('hidden');
+          input.focus();
+          input.select();
+        }
+      }
+
+      function lockToStudentView() {
+        currentRole = 'student';
+        renderRoleUI();
+        switchTab('study');
+        showToast('Locked in Student Mode.', 'info');
+      }
+
+      function openConfirm(title, message, onConfirm) {
+        document.getElementById('confirm-modal-title').textContent = title;
+        document.getElementById('confirm-modal-message').textContent = message;
+        confirmCallback = typeof onConfirm === 'function' ? onConfirm : null;
+        document.getElementById('confirm-modal').classList.remove('hidden');
+      }
+
+      function closeConfirm() {
+        document.getElementById('confirm-modal').classList.add('hidden');
+        confirmCallback = null;
+      }
+
+      // ---------- Share / Embed / Import ----------
+      let copyBtnFlashTimer = null;
+
+      function copyTextToClipboard(text) {
+        let ok = false;
+        const temp = document.createElement('textarea');
+        temp.value = text;
+        temp.setAttribute('readonly', '');
+        temp.style.position = 'fixed';
+        temp.style.top = '-9999px';
+        temp.style.left = '-9999px';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.focus();
+        temp.select();
+        temp.setSelectionRange(0, temp.value.length);
+        try {
+          ok = document.execCommand('copy');
+        } catch (_) {
+          ok = false;
+        }
+        document.body.removeChild(temp);
+        return ok;
+      }
+
+      // Copy directly from the visible modal textarea (most reliable inside iframes)
+      function copyFromTextarea(textarea) {
+        if (!textarea) return false;
+        let ok = false;
+        try {
+          textarea.focus();
+          textarea.select();
+          textarea.setSelectionRange(0, textarea.value.length);
+          ok = document.execCommand('copy');
+        } catch (_) {
+          ok = false;
+        }
+        return ok || copyTextToClipboard(textarea.value);
+      }
+
+      function flashEmbedCopyButton() {
+        const label = document.getElementById('embed-modal-copy-label');
+        if (!label) return;
+        label.textContent = 'Copied!';
+        if (copyBtnFlashTimer) clearTimeout(copyBtnFlashTimer);
+        copyBtnFlashTimer = setTimeout(() => {
+          label.textContent = 'Copy Code';
+        }, 2000);
+      }
+
+      // Build standalone self-contained HTML with the active deck baked in for Google Sites
+      function buildGoogleSitesEmbedHtml() {
+        const deck = getActiveDeck();
+        let html = pristineHtml || ('<!DOCTYPE html>\n' + document.documentElement.outerHTML);
+
+        // Remove any previous embedded deck script tag (concatenated so regex does not self-match)
+        const embedTagRe = new RegExp('<script[^>]*id="embedded-deck-json"[^>]*>[\\s\\S]*?<\\/' + 'script>\\s*', 'gi');
+        html = html.replace(embedTagRe, '');
+
+        const embedPayload = {
+          embedId: uid(),
+          title: deck ? deck.title : 'Study Deck',
+          sourceText: deck ? (deck.sourceText || '').slice(0, 40000) : '',
+          concepts: deck
+            ? deck.concepts.map(c => ({
+                term: c.term,
+                question: c.question,
+                answer: c.answer,
+                distractors: c.distractors,
+                reasoning: c.reasoning
+              }))
+            : [],
+          // Avoid leaking a custom teacher PIN when copied from unauthenticated Student Mode
+          teacherPin: currentRole === 'teacher' ? state.teacherPin : '1234',
+          allowStudentReset: Boolean(state.allowStudentReset),
+          hideTeacherLogin: Boolean(state.hideTeacherInEmbed)
+        };
+
+        const safeJson = JSON.stringify(embedPayload)
+          .replace(/</g, '\\u003c')
+          .replace(/>/g, '\\u003e')
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+
+        const scriptOpen = '
+  <script type="application/json" id="embedded-deck-json">{"embedId":"id_odp93qu0_mxrum2bp","title":"Study Deck 1","sourceText":"","concepts":[],"teacherPin":"1234","allowStudentReset":true,"hideTeacherLogin":false}</script>
+</body></html>
